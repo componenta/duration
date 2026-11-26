@@ -39,8 +39,6 @@ final class Duration implements \Stringable, \JsonSerializable
      * Weeks are multiplied by 7 before reaching the constructor, so the
      * overflow must be caught before that multiplication happens.
      */
-    private const MAX_SAFE_WEEKS = PHP_INT_MAX / 7;
-
     /**
      * @param int $years   Calendar years (variable length; cannot convert to
      *                     seconds without a reference date)
@@ -73,14 +71,9 @@ final class Duration implements \Stringable, \JsonSerializable
             }
         }
 
-        // Guard the collective fixed-seconds sum against overflow.
-        // Each multiplication is checked via safeMul() before being accumulated,
-        // because $days * 86400 can overflow PHP_INT_MAX before safeAdd() runs.
-        $acc = 0;
-        $acc = self::safeAdd($acc, self::safeMul($days,    self::SECONDS_IN_DAY,    'days'),    'accumulated');
-        $acc = self::safeAdd($acc, self::safeMul($hours,   self::SECONDS_IN_HOUR,   'hours'),   'accumulated');
-        $acc = self::safeAdd($acc, self::safeMul($minutes, self::SECONDS_IN_MINUTE, 'minutes'), 'accumulated');
-        $acc = self::safeAdd($acc, $seconds,                                                     'accumulated');
+        // Calendar days are not elapsed seconds; only the clock components are summed.
+        $acc = self::safeAdd(self::safeMul($hours, self::SECONDS_IN_HOUR, 'hours'), self::safeMul($minutes, self::SECONDS_IN_MINUTE, 'minutes'), 'elapsed time');
+        self::safeAdd($acc, $seconds, 'elapsed time');
     }
 
 
@@ -104,12 +97,7 @@ final class Duration implements \Stringable, \JsonSerializable
                 "ofWeeks() requires a non-negative value, got $weeks."
             );
         }
-        if ($weeks > self::MAX_SAFE_WEEKS) {
-            throw new \OverflowException(
-                "ofWeeks($weeks): multiplying by 7 would overflow PHP_INT_MAX before reaching the constructor."
-            );
-        }
-        return new self(days: $weeks * 7);
+        return new self(days: self::safeMul($weeks, 7, 'weeks'));
     }
     public static function ofDays(int $days): self      { return new self(days: $days); }
     public static function ofHours(int $hours): self    { return new self(hours: $hours); }
@@ -180,6 +168,10 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public static function fromDateInterval(\DateInterval $interval): self
     {
+        if ($interval->f !== 0.0) {
+            throw new \InvalidArgumentException('Fractional seconds are not supported.');
+        }
+
         if ($interval->invert === 1) {
             throw new \InvalidArgumentException(
                 'Cannot create a Duration from an inverted (negative) DateInterval.'
@@ -227,8 +219,16 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public static function betweenElapsed(\DateTimeInterface $start, \DateTimeInterface $end): self
     {
-        $elapsed = abs($end->getTimestamp() - $start->getTimestamp());
-        return self::fromSeconds($elapsed);
+        if ($start->format('u') !== $end->format('u')) {
+            throw new \InvalidArgumentException('Fractional elapsed seconds are not supported.');
+        }
+
+        $elapsed = $end->getTimestamp() - $start->getTimestamp();
+        if (!is_int($elapsed) || $elapsed === PHP_INT_MIN) {
+            throw new \OverflowException('Elapsed seconds exceed the integer range.');
+        }
+
+        return self::fromSeconds(abs($elapsed));
     }
 
 
@@ -246,7 +246,12 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public static function validate(string $value): bool
     {
-        return self::parseComponents($value) !== null;
+        try {
+            self::fromISO8601($value);
+            return true;
+        } catch (\InvalidArgumentException|\OverflowException) {
+            return false;
+        }
     }
 
 
@@ -269,7 +274,7 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function hasCalendarComponents(): bool
     {
-        return $this->years !== 0 || $this->months !== 0;
+        return $this->years !== 0 || $this->months !== 0 || $this->days !== 0;
     }
 
     /**
@@ -346,7 +351,12 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function toSecondsFrom(\DateTimeInterface $base): int
     {
-        return $this->applyTo($base)->getTimestamp() - $base->getTimestamp();
+        $seconds = $this->applyTo($base)->getTimestamp() - $base->getTimestamp();
+        if (!is_int($seconds)) {
+            throw new \OverflowException('Elapsed seconds exceed the integer range.');
+        }
+
+        return $seconds;
     }
 
     /**
@@ -406,9 +416,6 @@ final class Duration implements \Stringable, \JsonSerializable
     {
         $total = $this->fixedSeconds();
 
-        $d = intdiv($total, self::SECONDS_IN_DAY);
-        $total -= $d * self::SECONDS_IN_DAY;
-
         $h = intdiv($total, self::SECONDS_IN_HOUR);
         $total -= $h * self::SECONDS_IN_HOUR;
 
@@ -418,7 +425,7 @@ final class Duration implements \Stringable, \JsonSerializable
         return new self(
             years:   $this->years,
             months:  $this->months,
-            days:    $d,
+            days:    $this->days,
             hours:   $h,
             minutes: $m,
             seconds: $s,
@@ -762,7 +769,7 @@ final class Duration implements \Stringable, \JsonSerializable
             );
         }
 
-        $v = $this->fixedSeconds();
+        $v = $this->toSeconds();
 
         return $inclusive
             ? $v >= $minS && $v <= $maxS
@@ -1016,56 +1023,41 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     private static function parseComponents(string $value): ?array
     {
-        // (?=.) after P ensures the string is not bare "P".
-        // (?:T(?=\d)) ensures T is followed by at least one digit, ruling out
-        // bare "PT", "P1MT", etc. without a separate post-check.
-        if (!preg_match(
-            '/^P(?=.)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/',
-            $value,
-            $m,
-        )) {
+        if (preg_match('/\AP([0-9]+)W\z/', $value, $week) === 1) {
+            return ['years' => 0, 'months' => 0, 'days' => self::safeMul(self::parseInteger($week[1]), 7, 'weeks'),
+                'hours' => 0, 'minutes' => 0, 'seconds' => 0];
+        }
+
+        if (preg_match('/\AP(?=.)(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?\z/', $value, $m) !== 1) {
             return null;
         }
 
-        $int = static fn(int $i): int => isset($m[$i]) && $m[$i] !== '' ? (int) $m[$i] : 0;
-
+        $int = static fn(int $i): int => self::parseInteger($m[$i] ?? '');
         return [
-            'years'   => $int(1),
-            'months'  => $int(2),
-            'days'    => $int(3) * 7 + $int(4),
-            'hours'   => $int(5),
-            'minutes' => $int(6),
-            'seconds' => $int(7),
+            'years' => $int(1), 'months' => $int(2), 'days' => $int(3),
+            'hours' => $int(4), 'minutes' => $int(5), 'seconds' => $int(6),
         ];
     }
 
-    /**
-     * Fixed seconds from days/hours/minutes/seconds only.
-     * Never touches calendar components.
-     *
-     * The constructor guarantees that the sum of all fixed components does not
-     * overflow PHP_INT_MAX (via safeMul + safeAdd), so plain arithmetic is
-     * safe here.
-     */
+    private static function parseInteger(string $digits): int
+    {
+        $digits = ltrim($digits, '0');
+        $max = (string) PHP_INT_MAX;
+        if (strlen($digits) > strlen($max)
+            || (strlen($digits) === strlen($max) && strcmp($digits, $max) > 0)) {
+            throw new \OverflowException('Duration component exceeds the integer range.');
+        }
+
+        return (int) $digits;
+    }
+
     private function fixedSeconds(): int
     {
-        return $this->days    * self::SECONDS_IN_DAY
-             + $this->hours   * self::SECONDS_IN_HOUR
+        return $this->hours * self::SECONDS_IN_HOUR
              + $this->minutes * self::SECONDS_IN_MINUTE
              + $this->seconds;
     }
 
-    /**
-     * Adds two integers, throwing OverflowException if the result would exceed
-     * PHP_INT_MAX.
-     *
-     * Assumes non-negative operands. The overflow check is one-directional
-     * ($b > 0 guard) and will not catch underflow for negative inputs.
-     * This is intentional: the constructor forbids negative components, so
-     * negative values should never reach these helpers.
-     *
-     * @throws \OverflowException
-     */
     private static function safeAdd(int $a, int $b, string $component): int
     {
         if ($b > 0 && $a > PHP_INT_MAX - $b) {
@@ -1101,7 +1093,7 @@ final class Duration implements \Stringable, \JsonSerializable
     {
         if ($this->hasCalendarComponents()) {
             throw new \RuntimeException(
-                "$caller cannot be called on a duration with years or months, "
+                "$caller cannot be called on a duration with years, months or days, "
                 . "because those are calendar-dependent. "
                 . "Use the *From(DateTimeInterface \$base) variant instead."
             );

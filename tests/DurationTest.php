@@ -34,3 +34,41 @@ it('calculates elapsed duration between timestamps', function (): void {
 
     expect(Duration::betweenElapsed($start, $end)->toISO8601())->toBe('PT1H1M10S');
 });
+
+
+it('preserves the difference between elapsed hours and calendar days across DST', function (): void {
+    $base = new \DateTimeImmutable('2026-03-29 00:00:00', new \DateTimeZone('Europe/Stockholm'));
+    $day = Duration::fromISO8601('P1D');
+    $hours = Duration::fromISO8601('PT24H');
+    expect($day->isFixed())->toBeFalse()
+        ->and($hours->isFixed())->toBeTrue()
+        ->and($hours->normalized()->toISO8601())->toBe('PT24H')
+        ->and($hours->toSeconds())->toBe(86400)
+        ->and($day->toSecondsFrom($base))->toBe(82800)
+        ->and($hours->toSecondsFrom($base))->toBe(86400)
+        ->and(Duration::fromSeconds(86400)->toISO8601())->toBe('PT24H');
+});
+
+it('rejects calendar duration in fixed range comparisons', function (): void {
+    expect(fn () => Duration::ofMonths(1)->isBetween(Duration::zero(), Duration::ofSeconds(100)))
+        ->toThrow(\RuntimeException::class);
+});
+
+it('rejects invalid ISO strings and overflowing components consistently', function (string $value): void {
+    expect(Duration::validate($value))->toBeFalse()
+        ->and(fn () => Duration::fromISO8601($value))->toThrow(\Throwable::class);
+})->with(['P', 'PT', 'P1WT1S', 'P1W1D', "PT1S\n", 'PT999999999999999999999999S', 'PT' . PHP_INT_MAX . 'H']);
+
+it('parses integer boundaries without silent saturation', function (): void {
+    expect(Duration::fromISO8601('PT' . PHP_INT_MAX . 'S')->toSeconds())->toBe(PHP_INT_MAX)
+        ->and(Duration::validate('PT' . PHP_INT_MAX . 'S'))->toBeTrue();
+});
+
+it('does not silently discard fractional date intervals', function (): void {
+    $interval = new \DateInterval('PT1S');
+    $interval->f = 0.5;
+    expect(fn () => Duration::fromDateInterval($interval))->toThrow(\InvalidArgumentException::class);
+    $start = new \DateTimeImmutable('2026-01-01 00:00:00.500000 UTC');
+    $end = new \DateTimeImmutable('2026-01-01 00:00:01.000000 UTC');
+    expect(fn () => Duration::betweenElapsed($start, $end))->toThrow(\InvalidArgumentException::class);
+});

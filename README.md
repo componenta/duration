@@ -43,7 +43,7 @@ Duration::between($start, $end);
 
 ## Calendar Components
 
-Years and months are calendar components. They are not converted to seconds without a reference date because their exact length depends on the calendar.
+Years, months and days are calendar components. They are not converted to seconds without a reference date because their exact length depends on the calendar.
 
 ```php
 $duration = Duration::ofMonths(1);
@@ -54,7 +54,7 @@ $duration->toSeconds();             // throws RuntimeException
 $duration->toSecondsFrom(new DateTimeImmutable('2026-01-01'));
 ```
 
-Weeks are expanded to days when parsing ISO 8601 because the value object stores days, not a separate week component.
+Standalone weeks are expanded to calendar days. Clock components normalize only to hours, never to days: PT24H and P1D are distinct across DST. For elapsed whole days use fromSeconds() or ofHours().
 
 ## Arithmetic
 
@@ -86,6 +86,6 @@ The object can convert to:
 
 ## Supported Format
 
-The parser supports integer ISO 8601 components: `P[n]Y[n]M[n]W[n]DT[n]H[n]M[n]S`.
+The parser supports integer ISO 8601 components: `P[n]Y[n]M[n]DT[n]H[n]M[n]S` or standalone `P[n]W`.
 
-Fractional components such as `PT1.5S` are rejected.
+Fractional components such as `PT1.5S` are rejected, including fractional DateInterval imports and elapsed intervals. `validate()` uses the same range checks as construction.
