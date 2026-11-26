@@ -91,3 +91,5 @@ The parser supports integer ISO 8601 components: `P[n]Y[n]M[n]DT[n]H[n]M[n]S` or
 Fractional components such as `PT1.5S` are rejected, including fractional DateInterval imports and elapsed intervals. `validate()` uses the same range checks as construction.
 
 Relative DateInterval expressions (such as `next monday`) are rejected. Calendar components are applied before fixed elapsed seconds; reference microseconds are preserved.
+
+Calendar application rejects durations whose conservative maximum nominal length (366 days/year, 31 days/month plus civil-time headroom) would exceed the platform timestamp range; this avoids silent native date arithmetic wraparound. Extremely large structural components may be represented but not applied to a date.

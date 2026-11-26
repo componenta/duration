@@ -92,3 +92,13 @@ it('roundtrips large fixed durations through DateInterval without parser limits'
 it('escapes percent and preserves literal NUL in custom formatting', function (): void {
     expect(Duration::ofDays(1)->format("%%T\0%D"))->toBe("%T\0" . '01');
 });
+
+it('rejects huge calendar components before native date arithmetic can wrap', function (): void {
+    $base = new \DateTimeImmutable('2026-01-01T00:00:00Z');
+    expect(fn () => Duration::ofDays(PHP_INT_MAX)->applyTo($base))->toThrow(\OverflowException::class)
+        ->and(fn () => Duration::ofYears(PHP_INT_MAX)->applyTo($base))->toThrow(\OverflowException::class)
+        ->and(fn () => Duration::ofMonths(PHP_INT_MAX)->applyTo($base))->toThrow(\OverflowException::class);
+    if (PHP_INT_SIZE >= 8) {
+        expect(fn () => Duration::ofDays(1 << 60)->applyTo($base))->toThrow(\OverflowException::class);
+    }
+});

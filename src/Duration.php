@@ -391,9 +391,22 @@ final class Duration implements \Stringable, \JsonSerializable
     {
         $base = \DateTimeImmutable::createFromInterface($date);
         if ($this->hasCalendarComponents()) {
+            // Timelib can wrap enormous calendar components without an exception.
+            // Bound the maximum nominal days before passing them to DateInterval.
+            $days = self::safeAdd(
+                self::safeMul($this->years, 366, 'calendar years'),
+                self::safeMul($this->months, 31, 'calendar months'),
+                'calendar days',
+            );
+            $days = self::safeAdd($days, $this->days, 'calendar days');
+            // Two days of headroom for civil-time offset changes.
+            if ($days > intdiv(PHP_INT_MAX, self::SECONDS_IN_DAY) - 2) {
+                throw new \OverflowException('Calendar duration exceeds the supported elapsed range.');
+            }
+
             $calendar = new self($this->years, $this->months, $this->days);
             $end = $base->add($calendar->toDateInterval());
-            if ($end < $base) {
+            if ($end < $base || !is_int($end->getTimestamp() - $base->getTimestamp())) {
                 throw new \OverflowException('Calendar duration exceeds the supported date range.');
             }
             $base = $end;
