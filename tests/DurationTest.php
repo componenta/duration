@@ -102,3 +102,16 @@ it('rejects huge calendar components before native date arithmetic can wrap', fu
         expect(fn () => Duration::ofDays(1 << 60)->applyTo($base))->toThrow(\OverflowException::class);
     }
 });
+
+it('computes an absolute calendar difference from the earlier endpoint', function (string $first, string $last): void {
+    $start = new \DateTimeImmutable($first, new \DateTimeZone('UTC'));
+    $end = new \DateTimeImmutable($last, new \DateTimeZone('UTC'));
+    $forward = Duration::between($start, $end);
+    $reverse = Duration::between($end, $start);
+
+    expect($forward->equals($reverse))->toBeTrue()
+        ->and($forward->applyTo($start)->getTimestamp())->toBe($end->getTimestamp());
+})->with([
+    ['2025-01-31', '2025-03-01'],
+    ['2024-02-29', '2025-02-28'],
+]);

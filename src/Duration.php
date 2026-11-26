@@ -7,20 +7,20 @@ namespace Componenta\Stdlib;
 /**
  * Immutable representation of a time duration (ISO 8601 period).
  *
- * Stores calendar components (years, months) separately from fixed-time
- * components (days, hours, minutes, seconds). This prevents silent
+ * Stores calendar components (years, months, days) separately from fixed-time
+ * components (hours, minutes, seconds). This prevents silent
  * approximation: P1M is always "one month", not "30.44 days".
  *
  * Operations that require a reference date (e.g. converting months to seconds)
  * are only available through methods that accept a DateTimeInterface.
  *
  * Supported subset of ISO 8601 (integer components only):
- *   P[n]Y[n]M[n]W[n]DT[n]H[n]M[n]S
+ *   P[n]Y[n]M[n]DT[n]H[n]M[n]S or standalone P[n]W
  * Fractional designators (PT1.5S, P0.5Y) are not supported.
  *
  * String round-trip note: toISO8601() normalises weeks to days (P2W -> P14D),
- * so the string form is not always identical after a round-trip. Component
- * equality is always preserved: fromISO8601(x)->equals(fromISO8601(x)) = true.
+ * and normalises clock components. The canonical string round-trips to the
+ * normalized components, not necessarily the original structural components.
  *
  * DST semantics: methods that compute elapsed seconds (toSecondsFrom(),
  * betweenElapsed()) always work in Unix timestamps and are therefore
@@ -35,21 +35,16 @@ final class Duration implements \Stringable, \JsonSerializable
     private const SECONDS_IN_WEEK     = 604800;
 
     /**
-     * Upper bound for the weeks-to-days multiplication in ofWeeks().
-     * Weeks are multiplied by 7 before reaching the constructor, so the
-     * overflow must be caught before that multiplication happens.
-     */
-    /**
      * @param int $years   Calendar years (variable length; cannot convert to
      *                     seconds without a reference date)
      * @param int $months  Calendar months (same caveat as years)
-     * @param int $days    Fixed days
+     * @param int $days    Calendar days (variable elapsed length across offset changes)
      * @param int $hours   Fixed hours
      * @param int $minutes Fixed minutes
      * @param int $seconds Fixed seconds
      *
-     * @throws \InvalidArgumentException If any component is negative or would
-     *                                   overflow PHP_INT_MAX when converted to seconds
+     * @throws \InvalidArgumentException If any component is negative
+     * @throws \OverflowException If fixed components exceed PHP_INT_MAX seconds
      */
     public function __construct(
         public readonly int $years   = 0,
@@ -107,7 +102,7 @@ final class Duration implements \Stringable, \JsonSerializable
 
     /**
      * Creates a Duration from a total number of seconds, decomposing into
-     * days, hours, minutes, and seconds. Calendar components are not produced.
+     * hours, minutes, and seconds. Calendar components are not produced.
      *
      *   Duration::fromSeconds(3670) -> PT1H1M10S (after normalization)
      */
@@ -156,7 +151,7 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Creates a Duration from a DateInterval.
      *
-     * DateInterval::$f (microseconds) is ignored.
+     * Relative date expressions, negative intervals and nonzero fractional seconds are rejected.
      *
      * This method uses $interval->d (the days component within the current month),
      * not $interval->days (total elapsed days since epoch). This is deliberate:
@@ -198,7 +193,7 @@ final class Duration implements \Stringable, \JsonSerializable
      * days, hours, minutes, and seconds as returned by PHP's calendar diff.
      *
      * Note: diff() applies calendar arithmetic, so the result can be surprising
-     * at month boundaries. 2025-01-31 -> 2025-03-01 becomes P1M1D, not P29D.
+     * at month boundaries. The earlier date is always the reference.
      * Use betweenElapsed() if you need an exact elapsed-second count.
      *
      * The direction (start -> end) does not matter; the result is always positive.
@@ -207,6 +202,10 @@ final class Duration implements \Stringable, \JsonSerializable
     {
         $a = \DateTimeImmutable::createFromInterface($start);
         $b = \DateTimeImmutable::createFromInterface($end);
+        if ($a > $b) {
+            [$a, $b] = [$b, $a];
+        }
+
         return self::fromDateInterval($a->diff($b, absolute: true));
     }
 
@@ -214,8 +213,8 @@ final class Duration implements \Stringable, \JsonSerializable
      * Creates a fixed Duration from the elapsed seconds between two timestamps.
      *
      * Unlike between(), this method does not produce calendar components (years,
-     * months). The result is always an exact number of seconds decomposed into
-     * days/hours/minutes/seconds.
+     * months, days). The result is an exact whole-second duration decomposed
+     * into hours, minutes and seconds.
      *
      * DST note: computed via Unix timestamps, so a DST transition in the range
      * is counted as elapsed seconds, not as wall-clock hours. Adding PT24H
@@ -240,13 +239,10 @@ final class Duration implements \Stringable, \JsonSerializable
      * Returns true if the string is a parseable ISO 8601 duration (integer
      * components only; fractional designators are not supported).
      *
-     * Accepts: PnYnMnWnDTnHnMnS, PnW, PT0S, etc.
+     * Accepts: PnYnMnDTnHnMnS, PnW, PT0S, etc.
      * Rejects: bare 'P', 'PT', fractional values, garbage.
      *
-     * Week handling is intentionally permissive: P1W2D and P1WT2H are accepted
-     * and weeks are expanded to days (1W = 7D). Strict ISO 8601 forbids mixing
-     * weeks with other date designators, but that restriction is not enforced
-     * here for ergonomic reasons.
+     * Weeks must be standalone; mixed week designators are rejected.
      */
     public static function validate(string $value): bool
     {
@@ -270,7 +266,7 @@ final class Duration implements \Stringable, \JsonSerializable
     }
 
     /**
-     * Returns true if this duration contains calendar components (years or months).
+     * Returns true if this duration contains calendar components (years, months or days).
      *
      * Calendar-component durations cannot be converted to a fixed number of
      * seconds without a reference date. Methods such as toSeconds() will throw;
@@ -282,8 +278,8 @@ final class Duration implements \Stringable, \JsonSerializable
     }
 
     /**
-     * Returns true if this duration contains only fixed components (days, hours,
-     * minutes, seconds), meaning no years or months.
+     * Returns true if this duration contains only fixed components (hours, minutes, seconds),
+     * meaning no years, months or days.
      *
      * This is the inverse of hasCalendarComponents() and exists to avoid the
      * double-negative `!hasCalendarComponents()` at call sites:
@@ -300,7 +296,7 @@ final class Duration implements \Stringable, \JsonSerializable
     // Fixed components only; no reference date is needed.
 
     /**
-     * Total fixed seconds (days + hours + minutes + seconds components only).
+     * Total fixed seconds (hours, minutes and seconds only).
      *
      * @throws \RuntimeException If the duration has calendar components.
      *                           Use toSecondsFrom() instead.
@@ -347,11 +343,7 @@ final class Duration implements \Stringable, \JsonSerializable
      * duration is counted as elapsed seconds, not as wall-clock hours. This
      * matches PHP's DateTimeImmutable::add() behaviour.
      *
-     * Note: may return a negative value in rare cases involving historical
-     * timezone offset changes (e.g. a timezone that jumped forward by more
-     * than the duration). This is correct and intentional: it reflects actual
-     * elapsed time from the system's perspective. Using abs() would silently
-     * discard this information.
+     * Throws OverflowException if the applied date or elapsed seconds are out of range.
      */
     public function toSecondsFrom(\DateTimeInterface $base): int
     {
@@ -383,9 +375,8 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Applies this duration to a date, returning the resulting DateTimeImmutable.
      *
-     * DST semantics: delegates to DateTimeImmutable::add(), which performs
-     * wall-clock arithmetic. PT24H across a DST boundary may arrive at an
-     * unexpected wall-clock time.
+     * Calendar components are applied first, then elapsed clock seconds.
+     * The reference timezone and microseconds are preserved.
      */
     public function applyTo(\DateTimeInterface $date): \DateTimeImmutable
     {
@@ -427,15 +418,15 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Canonicalises fixed-time overflow by carrying into larger units.
      *
-     * All fixed components (days, hours, minutes, seconds) are summed into a
-     * total-seconds value, then decomposed cleanly. Calendar components (years,
-     * months) are passed through unchanged.
+     * All clock components (hours, minutes, seconds) are summed into a
+     * total-seconds value, then decomposed. Calendar components (years,
+     * months, days) are passed through unchanged.
      *
      * Examples:
      *   PT90S    -> PT1M30S
-     *   PT25H    -> P1DT1H
-     *   P1DT25H  -> P2DT1H
-     *   P1DT24H  -> P2D
+     *   PT25H    -> PT25H
+     *   P1DT25H  -> P1DT25H
+     *   P1DT24H  -> P1DT24H
      *
      * Note: days are NOT rolled up into months or years, as their length is
      * date-dependent and cannot be normalised without a reference date.
@@ -690,15 +681,15 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Returns true if both durations can be directly compared via compareTo().
      *
-     * compareTo() throws when either duration has calendar components (years or
-     * months), because their length in seconds is date-dependent. Use this
+     * compareTo() throws when either duration has calendar components (years,
+     * months or days), because their length in seconds is date-dependent. Use this
      * predicate to avoid exception-as-control-flow:
      *
      *   if ($a->isComparable($b)) {
      *       $result = $a->compareTo($b);
      *   }
      *
-     * Durations with only fixed components (days, hours, minutes, seconds)
+     * Durations with only fixed components (hours, minutes, seconds)
      * are always comparable to each other.
      */
     public function isComparable(self $other): bool
@@ -724,13 +715,8 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Compares two durations relative to $base. Safe with calendar components.
      *
-     * WARNING: ordering is not stable and may violate strict weak ordering:
-     *   - P1M vs P30D -> P1M wins in January, ties in April, loses in February.
-     *   - A DST transition within one duration but not the other can cause
-     *     the comparator to be non-transitive: A > B and B > C does not
-     *     guarantee A > C when base dates differ.
-     * Do not use this in usort() or any context requiring a stable, transitive
-     * ordering. Use compareTo() with fixed durations instead.
+     * Ordering depends on the reference date. A fixed common reference gives a
+     * consistent ordering; changing the reference may change the result.
      *
      * @return int  -1 | 0 | 1
      */
@@ -762,7 +748,7 @@ final class Duration implements \Stringable, \JsonSerializable
      * distributed.
      *
      *   Duration::ofSeconds(60)->equivalentTo(Duration::ofMinutes(1)) // true
-     *   Duration::ofDays(1)->equivalentTo(Duration::ofHours(24))      // true
+     *   Duration::ofHours(24)->equivalentTo(Duration::ofSeconds(86400)) // true
      *
      * @throws \RuntimeException If either duration has calendar components,
      *                           because their total seconds are date-dependent.
@@ -861,7 +847,7 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Returns the canonical ISO 8601 duration string.
      *
-     * Fixed components (days, hours, minutes, seconds) are always normalised
+     * Clock components (hours, minutes, seconds) are always normalised
      * before serialization, so semantically identical durations always produce
      * identical strings regardless of how they were constructed:
      *
@@ -869,7 +855,7 @@ final class Duration implements \Stringable, \JsonSerializable
      *   Duration::fromSeconds(120)->toISO8601() // "PT2M"
      *   Duration::of(hours: 1, minutes: 90)->toISO8601() // "PT2H30M"
      *
-     * Calendar components (years, months) are emitted as-is; they cannot be
+     * Calendar components (years, months, days) are emitted as-is; they cannot be
      * normalised without a reference date.
      *
      * Weeks are not emitted; they are stored as days (P2W -> P14D).
@@ -903,8 +889,7 @@ final class Duration implements \Stringable, \JsonSerializable
     /**
      * Converts to a DateInterval.
      *
-     * Built from the ISO 8601 string so years and months are preserved
-     * without approximation.
+     * Built from normalized components without parsing an intermediate string.
      */
     public function toDateInterval(): \DateInterval
     {

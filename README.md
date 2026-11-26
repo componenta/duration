@@ -93,3 +93,5 @@ Fractional components such as `PT1.5S` are rejected, including fractional DateIn
 Relative DateInterval expressions (such as `next monday`) are rejected. Calendar components are applied before fixed elapsed seconds; reference microseconds are preserved.
 
 Calendar application rejects durations whose conservative maximum nominal length (366 days/year, 31 days/month plus civil-time headroom) would exceed the platform timestamp range; this avoids silent native date arithmetic wraparound. Extremely large structural components may be represented but not applied to a date.
+
+`between()` calculates the absolute calendar difference from the chronologically earlier endpoint. The order of the arguments does not affect the result. `betweenElapsed()` instead measures whole elapsed seconds.
