@@ -95,3 +95,5 @@ Relative DateInterval expressions (such as `next monday`) are rejected. Calendar
 Calendar application rejects durations whose conservative maximum nominal length (366 days/year, 31 days/month plus civil-time headroom) would exceed the platform timestamp range; this avoids silent native date arithmetic wraparound. Extremely large structural components may be represented but not applied to a date.
 
 `between()` calculates the absolute calendar difference from the chronologically earlier endpoint. The order of the arguments does not affect the result. `betweenElapsed()` instead measures whole elapsed seconds.
+
+`between()` uses the earlier instant's timezone for calendar components and computes the remaining clock time from the calendar-adjusted reference as elapsed seconds. If the calendar prefix overshoots, it returns a purely elapsed duration. Applying the result to the earlier instant reproduces the later instant, including across DST, for supported whole-second differences.

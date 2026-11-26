@@ -115,3 +115,30 @@ it('computes an absolute calendar difference from the earlier endpoint', functio
     ['2025-01-31', '2025-03-01'],
     ['2024-02-29', '2025-02-28'],
 ]);
+
+it('reconstructs the later instant across time zone transitions', function (string $zone, string $first, string $last): void {
+    $tz = new \DateTimeZone($zone);
+    $start = (new \DateTimeImmutable($first))->setTimezone($tz);
+    $end = (new \DateTimeImmutable($last))->setTimezone($tz);
+
+    $duration = Duration::between($start, $end);
+    expect($duration->equals(Duration::between($end, $start)))->toBeTrue()
+        ->and($duration->applyTo($start)->format('U.u'))->toBe($end->format('U.u'))
+        ->and($duration->toSecondsFrom($start))->toBe($end->getTimestamp() - $start->getTimestamp());
+})->with([
+    ['Europe/Stockholm', '2026-03-28T02:43:20+01:00', '2026-03-29T03:00:00+02:00'],
+    ['Europe/Stockholm', '2026-10-24T02:30:00+02:00', '2026-10-25T02:15:00+01:00'],
+    ['Australia/Lord_Howe', '2010-04-02T22:13:20+11:00', '2010-04-04T01:30:00+10:30'],
+    ['Pacific/Apia', '2011-12-29T14:00:00-10:00', '2011-12-31T12:00:00+14:00'],
+    ['Europe/Stockholm', '2026-03-28T02:43:20.123456+01:00', '2026-03-29T04:00:00.123456+02:00'],
+]);
+
+it('uses the earlier endpoint time zone and treats equal instants as zero', function (): void {
+    $start = new \DateTimeImmutable('2026-03-28 02:30:00', new \DateTimeZone('Europe/Stockholm'));
+    $end = new \DateTimeImmutable('2026-03-29T01:00:00Z');
+    $duration = Duration::between($start, $end);
+
+    expect($duration->applyTo($start)->getTimestamp())->toBe($end->getTimestamp())
+        ->and($duration->equals(Duration::between($end, $start)))->toBeTrue()
+        ->and(Duration::between($start, $start->setTimezone(new \DateTimeZone('UTC')))->isZero())->toBeTrue();
+});

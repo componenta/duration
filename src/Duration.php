@@ -188,15 +188,13 @@ final class Duration implements \Stringable, \JsonSerializable
     }
 
     /**
-     * Creates a calendar Duration representing the difference between two dates
-     * using PHP's DateTimeImmutable::diff(). The result contains years, months,
-     * days, hours, minutes, and seconds as returned by PHP's calendar diff.
+     * Absolute difference relative to the earlier endpoint and its timezone.
      *
-     * Note: diff() applies calendar arithmetic, so the result can be surprising
-     * at month boundaries. The earlier date is always the reference.
-     * Use betweenElapsed() if you need an exact elapsed-second count.
-     *
-     * The direction (start -> end) does not matter; the result is always positive.
+     * Native calendar difference supplies years, months and days; the
+     * remaining time is measured from the applied calendar prefix in elapsed
+     * seconds. If that prefix overshoots, the result is purely elapsed.
+     * Applying the result to the earlier endpoint reproduces the later instant.
+     * Fractions of a second are not supported.
      */
     public static function between(\DateTimeInterface $start, \DateTimeInterface $end): self
     {
@@ -206,7 +204,34 @@ final class Duration implements \Stringable, \JsonSerializable
             [$a, $b] = [$b, $a];
         }
 
-        return self::fromDateInterval($a->diff($b, absolute: true));
+        if ($a == $b) {
+            return self::zero();
+        }
+
+        if ($a->format('u') !== $b->format('u')) {
+            throw new \InvalidArgumentException('Fractional elapsed seconds are not supported.');
+        }
+
+        // Use the earlier endpoint's timezone for calendar components.
+        $b = $b->setTimezone($a->getTimezone());
+        $diff = $a->diff($b, absolute: true);
+        $calendar = new self(years: $diff->y, months: $diff->m, days: $diff->d);
+
+        // Native diff() time fields are not guaranteed to be elapsed time
+        // after applying the calendar prefix (e.g. a skipped local hour).
+        try {
+            $anchor = $calendar->applyTo($a);
+        } catch (\OverflowException) {
+            return self::betweenElapsed($a, $b);
+        }
+
+        if ($anchor > $b || $anchor < $a) {
+            // The native calendar decomposition overshot. An exact elapsed
+            // duration is preferable to a negative clock component.
+            return self::betweenElapsed($a, $b);
+        }
+
+        return $calendar->add(self::betweenElapsed($anchor, $b));
     }
 
     /**
