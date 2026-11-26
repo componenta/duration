@@ -72,3 +72,23 @@ it('does not silently discard fractional date intervals', function (): void {
     $end = new \DateTimeImmutable('2026-01-01 00:00:01.000000 UTC');
     expect(fn () => Duration::betweenElapsed($start, $end))->toThrow(\InvalidArgumentException::class);
 });
+
+it('rejects relative date expressions that cannot be represented by components', function (): void {
+    $interval = \DateInterval::createFromDateString('next monday');
+    expect(fn () => Duration::fromDateInterval($interval))->toThrow(\InvalidArgumentException::class);
+});
+
+it('preserves fractional reference time when adding whole elapsed seconds', function (): void {
+    $base = new \DateTimeImmutable('2026-03-29 00:00:00.123456', new \DateTimeZone('Europe/Stockholm'));
+    $end = Duration::ofHours(24)->applyTo($base);
+    expect($end->format('Y-m-d H:i:s.u P'))->toBe('2026-03-30 01:00:00.123456 +02:00');
+});
+
+it('roundtrips large fixed durations through DateInterval without parser limits', function (): void {
+    $duration = Duration::ofSeconds(PHP_INT_MAX);
+    expect(Duration::fromDateInterval($duration->toDateInterval())->toSeconds())->toBe(PHP_INT_MAX);
+});
+
+it('escapes percent and preserves literal NUL in custom formatting', function (): void {
+    expect(Duration::ofDays(1)->format("%%T\0%D"))->toBe("%T\0" . '01');
+});

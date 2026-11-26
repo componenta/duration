@@ -168,6 +168,10 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public static function fromDateInterval(\DateInterval $interval): self
     {
+        if ((get_object_vars($interval)['from_string'] ?? false) === true) {
+            throw new \InvalidArgumentException('Relative date expressions cannot be represented as duration components.');
+        }
+
         if ($interval->f !== 0.0) {
             throw new \InvalidArgumentException('Fractional seconds are not supported.');
         }
@@ -385,8 +389,25 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function applyTo(\DateTimeInterface $date): \DateTimeImmutable
     {
-        return \DateTimeImmutable::createFromInterface($date)
-            ->add($this->toDateInterval());
+        $base = \DateTimeImmutable::createFromInterface($date);
+        if ($this->hasCalendarComponents()) {
+            $calendar = new self($this->years, $this->months, $this->days);
+            $end = $base->add($calendar->toDateInterval());
+            if ($end < $base) {
+                throw new \OverflowException('Calendar duration exceeds the supported date range.');
+            }
+            $base = $end;
+        }
+
+        $seconds = $this->fixedSeconds();
+        if ($seconds === 0) {
+            return $base;
+        }
+
+        $target = self::safeAdd($base->getTimestamp(), $seconds, 'timestamp');
+        $utc = $base->setTimezone(new \DateTimeZone('UTC'))->setTimestamp($target);
+        $utc = $utc->setTime((int) $utc->format('H'), (int) $utc->format('i'), (int) $utc->format('s'), (int) $base->format('u'));
+        return $utc->setTimezone($base->getTimezone());
     }
 
 
@@ -874,7 +895,16 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function toDateInterval(): \DateInterval
     {
-        return new \DateInterval($this->isZero() ? 'PT0S' : $this->toISO8601());
+        $normalized = $this->normalized();
+        $interval = new \DateInterval('PT0S');
+        $interval->y = $normalized->years;
+        $interval->m = $normalized->months;
+        $interval->d = $normalized->days;
+        $interval->h = $normalized->hours;
+        $interval->i = $normalized->minutes;
+        $interval->s = $normalized->seconds;
+
+        return $interval;
     }
 
     /**
@@ -964,11 +994,8 @@ final class Duration implements \Stringable, \JsonSerializable
     {
         $pad = static fn(int $v): string => str_pad((string) $v, 2, '0', STR_PAD_LEFT);
 
-        // Protect literal %% before substitution, restore afterwards.
-        // Without this, %%H would expand to %<hours-value> instead of %H.
-        $pattern = str_replace('%%', "\0", $pattern);
-
         $replacements = [
+            '%%' => '%',
             '%Y' => $pad($this->years),   '%y' => (string) $this->years,
             '%M' => $pad($this->months),  '%m' => (string) $this->months,
             '%D' => $pad($this->days),    '%d' => (string) $this->days,
@@ -977,12 +1004,13 @@ final class Duration implements \Stringable, \JsonSerializable
             '%S' => $pad($this->seconds), '%s' => (string) $this->seconds,
         ];
 
-        if (str_contains($pattern, '%T')) {
-            $this->assertNoCalendarComponents(__METHOD__);
-            $replacements['%T'] = (string) $this->fixedSeconds();
-        }
+        return preg_replace_callback('/%[%YyMmDdHhIiSsT]/', function (array $match) use ($replacements): string {
+            if ($match[0] === '%T') {
+                return (string) $this->toSeconds();
+            }
 
-        return str_replace("\0", '%', strtr($pattern, $replacements));
+            return $replacements[$match[0]];
+        }, $pattern);
     }
 
     public function __toString(): string

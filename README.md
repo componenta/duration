@@ -29,7 +29,7 @@ $duration = Duration::fromISO8601('PT90S');
 
 $duration->toISO8601(); // "PT1M30S"
 $duration->toSeconds(); // 90
-$duration->humanize();  // "1 minute 30 seconds"
+$duration->normalized()->humanize(); // "1 minute, 30 seconds"
 ```
 
 Factories are available for common units:
@@ -89,3 +89,5 @@ The object can convert to:
 The parser supports integer ISO 8601 components: `P[n]Y[n]M[n]DT[n]H[n]M[n]S` or standalone `P[n]W`.
 
 Fractional components such as `PT1.5S` are rejected, including fractional DateInterval imports and elapsed intervals. `validate()` uses the same range checks as construction.
+
+Relative DateInterval expressions (such as `next monday`) are rejected. Calendar components are applied before fixed elapsed seconds; reference microseconds are preserved.
