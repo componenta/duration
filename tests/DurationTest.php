@@ -142,3 +142,18 @@ it('uses the earlier endpoint time zone and treats equal instants as zero', func
         ->and($duration->equals(Duration::between($end, $start)))->toBeTrue()
         ->and(Duration::between($start, $start->setTimezone(new \DateTimeZone('UTC')))->isZero())->toBeTrue();
 });
+
+it('rejects all inverted native intervals, not only invert equal to one', function (int $invert): void {
+    $interval = new \DateInterval('PT1S');
+    $interval->invert = $invert;
+
+    expect(fn () => Duration::fromDateInterval($interval))
+        ->toThrow(\InvalidArgumentException::class);
+})->with([1, 2, -1]);
+
+it('accepts a native interval whose invert flag is zero', function (): void {
+    $interval = new \DateInterval('PT1S');
+    $interval->invert = 0;
+
+    expect(Duration::fromDateInterval($interval)->toSeconds())->toBe(1);
+});

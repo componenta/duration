@@ -171,7 +171,7 @@ final class Duration implements \Stringable, \JsonSerializable
             throw new \InvalidArgumentException('Fractional seconds are not supported.');
         }
 
-        if ($interval->invert === 1) {
+        if ($interval->invert !== 0) {
             throw new \InvalidArgumentException(
                 'Cannot create a Duration from an inverted (negative) DateInterval.'
             );
