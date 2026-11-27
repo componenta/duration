@@ -157,3 +157,20 @@ it('accepts a native interval whose invert flag is zero', function (): void {
 
     expect(Duration::fromDateInterval($interval)->toSeconds())->toBe(1);
 });
+
+it('applies fixed durations exactly at platform timestamp boundaries or rejects overflow', function (): void {
+    foreach ([PHP_INT_MIN, PHP_INT_MIN + 1, -1, 0, 1, PHP_INT_MAX - 1, PHP_INT_MAX] as $timestamp) {
+        $date = new \DateTimeImmutable('@' . $timestamp);
+
+        foreach ([0, 1, 86400, PHP_INT_MAX] as $seconds) {
+            $expected = $timestamp + $seconds;
+            $duration = Duration::ofSeconds($seconds);
+
+            if (is_int($expected)) {
+                expect($duration->applyTo($date)->getTimestamp())->toBe($expected);
+            } else {
+                expect(fn () => $duration->applyTo($date))->toThrow(\OverflowException::class);
+            }
+        }
+    }
+});
