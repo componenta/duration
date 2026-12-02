@@ -56,6 +56,12 @@ $duration->toSecondsFrom(new DateTimeImmutable('2026-01-01'));
 
 Standalone weeks are expanded to calendar days. Clock components normalize only to hours, never to days: PT24H and P1D are distinct across DST. For elapsed whole days use fromSeconds() or ofHours().
 
+## Upgrading from 1.x
+
+Version 2 treats `P1D` as a calendar day. When an existing configuration field
+stores an elapsed 24-hour timeout, use `PT24H`. Keep `P1D` in fields that describe
+a civil date. `fromSeconds(86400)` now serializes as `PT24H` in ISO and JSON.
+
 ## Arithmetic
 
 `Duration` supports immutable arithmetic:
@@ -93,6 +99,11 @@ Fractional components such as `PT1.5S` are rejected, including fractional DateIn
 Relative DateInterval expressions (such as `next monday`) are rejected. Calendar components are applied before fixed elapsed seconds; reference microseconds are preserved.
 
 Calendar application rejects durations whose conservative maximum nominal length (366 days/year, 31 days/month plus civil-time headroom) would exceed the platform timestamp range; this avoids silent native date arithmetic wraparound. Extremely large structural components may be represented but not applied to a date.
+
+Operations that convert dates to native Unix timestamps throw `OverflowException`
+when a timestamp or elapsed length falls outside the platform integer range.
+`toDaysFrom()` uses the native calendar day difference and can count a skipped
+civil date in transitions such as Pacific/Apia in December 2011.
 
 `between()` calculates the absolute calendar difference from the chronologically earlier endpoint. The order of the arguments does not affect the result. `betweenElapsed()` instead measures whole elapsed seconds.
 

@@ -54,10 +54,18 @@ it('rejects calendar duration in fixed range comparisons', function (): void {
         ->toThrow(\RuntimeException::class);
 });
 
-it('rejects invalid ISO strings and overflowing components consistently', function (string $value): void {
+it('rejects invalid ISO strings and overflowing components consistently', function (string $value, string $exception): void {
     expect(Duration::validate($value))->toBeFalse()
-        ->and(fn () => Duration::fromISO8601($value))->toThrow(\Throwable::class);
-})->with(['P', 'PT', 'P1WT1S', 'P1W1D', "PT1S\n", 'PT999999999999999999999999S', 'PT' . PHP_INT_MAX . 'H']);
+        ->and(fn () => Duration::fromISO8601($value))->toThrow($exception);
+})->with([
+    ['P', \InvalidArgumentException::class],
+    ['PT', \InvalidArgumentException::class],
+    ['P1WT1S', \InvalidArgumentException::class],
+    ['P1W1D', \InvalidArgumentException::class],
+    ["PT1S\n", \InvalidArgumentException::class],
+    ['PT999999999999999999999999S', \OverflowException::class],
+    ['PT' . PHP_INT_MAX . 'H', \OverflowException::class],
+]);
 
 it('parses integer boundaries without silent saturation', function (): void {
     expect(Duration::fromISO8601('PT' . PHP_INT_MAX . 'S')->toSeconds())->toBe(PHP_INT_MAX)
@@ -173,4 +181,49 @@ it('applies fixed durations exactly at platform timestamp boundaries or rejects 
             }
         }
     }
+});
+
+it('reports calendar applications beyond the native timestamp limit as overflow', function (): void {
+    $base = new \DateTimeImmutable('@' . PHP_INT_MAX);
+    $day = Duration::ofDays(1);
+
+    expect(fn () => $day->applyTo($base))->toThrow(\OverflowException::class)
+        ->and(fn () => $day->toSecondsFrom($base))->toThrow(\OverflowException::class);
+});
+
+it('uses the platform timestamp range for elapsed conversions and differences', function (): void {
+    $start = new \DateTimeImmutable('2040-01-02T00:00:00Z');
+    $end = new \DateTimeImmutable('2040-01-03T00:00:00Z');
+    $second = Duration::ofSeconds(1);
+
+    if (PHP_INT_SIZE === 4) {
+        expect(fn () => $second->applyTo($start))->toThrow(\OverflowException::class)
+            ->and(fn () => Duration::betweenElapsed($start, $end))->toThrow(\OverflowException::class)
+            ->and(fn () => Duration::between($start, $end))->toThrow(\OverflowException::class);
+        return;
+    }
+
+    expect($second->applyTo($start)->getTimestamp())->toBe($start->getTimestamp() + 1)
+        ->and(Duration::betweenElapsed($start, $end)->toSeconds())->toBe(86400)
+        ->and(Duration::between($start, $end)->applyTo($start)->getTimestamp())->toBe($end->getTimestamp());
+});
+
+it('measures elapsed time exactly at the signed timestamp boundary', function (): void {
+    $start = new \DateTimeImmutable('@' . PHP_INT_MIN);
+    $last = new \DateTimeImmutable('@-1');
+    $next = new \DateTimeImmutable('@0');
+
+    expect(Duration::betweenElapsed($start, $last)->toSeconds())->toBe(PHP_INT_MAX)
+        ->and(Duration::betweenElapsed($last, $start)->toSeconds())->toBe(PHP_INT_MAX)
+        ->and(fn () => Duration::betweenElapsed($start, $next))->toThrow(\OverflowException::class)
+        ->and(fn () => Duration::betweenElapsed($next, $start))->toThrow(\OverflowException::class);
+});
+
+it('counts skipped civil dates through the native calendar day difference', function (): void {
+    $start = new \DateTimeImmutable('2011-12-29 12:00:00', new \DateTimeZone('Pacific/Apia'));
+    $day = Duration::ofDays(1);
+
+    expect($day->applyTo($start)->format('Y-m-d H:i:s'))->toBe('2011-12-31 12:00:00')
+        ->and($day->toDaysFrom($start))->toBe(2)
+        ->and($day->toSecondsFrom($start))->toBe(86400);
 });

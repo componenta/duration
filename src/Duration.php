@@ -113,7 +113,7 @@ final class Duration implements \Stringable, \JsonSerializable
                 "fromSeconds() requires a non-negative value, got $seconds."
             );
         }
-        return self::ofSeconds($seconds)->normalized();
+        return self::fromElapsedSeconds($seconds);
     }
 
     /**
@@ -126,6 +126,7 @@ final class Duration implements \Stringable, \JsonSerializable
      * Fractional designators (PT1.5S) are not supported and will throw.
      *
      * @throws \InvalidArgumentException
+     * @throws \OverflowException If a component or elapsed length exceeds the integer range.
      */
     public static function fromISO8601(string $value): self
     {
@@ -251,12 +252,12 @@ final class Duration implements \Stringable, \JsonSerializable
             throw new \InvalidArgumentException('Fractional elapsed seconds are not supported.');
         }
 
-        $elapsed = $end->getTimestamp() - $start->getTimestamp();
-        if (!is_int($elapsed) || $elapsed === PHP_INT_MIN) {
-            throw new \OverflowException('Elapsed seconds exceed the integer range.');
-        }
-
-        return self::fromSeconds(abs($elapsed));
+        $endTimestamp = self::timestamp($end);
+        $startTimestamp = self::timestamp($start);
+        return self::fromSeconds(self::elapsedSeconds(
+            min($startTimestamp, $endTimestamp),
+            max($startTimestamp, $endTimestamp),
+        ));
     }
 
 
@@ -372,20 +373,16 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function toSecondsFrom(\DateTimeInterface $base): int
     {
-        $seconds = $this->applyTo($base)->getTimestamp() - $base->getTimestamp();
-        if (!is_int($seconds)) {
-            throw new \OverflowException('Elapsed seconds exceed the integer range.');
-        }
-
-        return $seconds;
+        $endTimestamp = self::timestamp($this->applyTo($base));
+        return self::elapsedSeconds(self::timestamp($base), $endTimestamp);
     }
 
     /**
      * Calendar days elapsed when this duration is applied from $base.
      *
-     * Uses PHP's DateTimeImmutable::diff() so the result reflects calendar
-     * days, not elapsed 86 400-second intervals. P1D always returns 1 even
-     * across a DST boundary.
+     * Uses PHP's DateTimeImmutable::diff() to count calendar days. P1D usually
+     * counts as one day across a DST transition. A skipped civil date can make
+     * the same duration count as two calendar days.
      *
      * This is intentionally different from intdiv(toSecondsFrom($base), 86400),
      * which would return 0 for a 23-hour spring-forward day.
@@ -422,9 +419,15 @@ final class Duration implements \Stringable, \JsonSerializable
 
             $calendar = new self($this->years, $this->months, $this->days);
             $end = $base->add($calendar->toDateInterval());
-            if ($end < $base || !is_int($end->getTimestamp() - $base->getTimestamp())) {
+            if ($end < $base) {
                 throw new \OverflowException('Calendar duration exceeds the supported date range.');
             }
+            $endTimestamp = self::timestamp($end);
+            self::elapsedSeconds(
+                self::timestamp($base),
+                $endTimestamp,
+                'Calendar duration exceeds the supported date range.',
+            );
             $base = $end;
         }
 
@@ -433,7 +436,7 @@ final class Duration implements \Stringable, \JsonSerializable
             return $base;
         }
 
-        $target = self::safeAdd($base->getTimestamp(), $seconds, 'timestamp');
+        $target = self::safeAdd(self::timestamp($base), $seconds, 'timestamp');
         $utc = $base->setTimezone(new \DateTimeZone('UTC'))->setTimestamp($target);
         $utc = $utc->setTime((int) $utc->format('H'), (int) $utc->format('i'), (int) $utc->format('s'), (int) $base->format('u'));
         return $utc->setTimezone($base->getTimezone());
@@ -464,22 +467,7 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function normalized(): self
     {
-        $total = $this->fixedSeconds();
-
-        $h = intdiv($total, self::SECONDS_IN_HOUR);
-        $total -= $h * self::SECONDS_IN_HOUR;
-
-        $m = intdiv($total, self::SECONDS_IN_MINUTE);
-        $s = $total - $m * self::SECONDS_IN_MINUTE;
-
-        return new self(
-            years:   $this->years,
-            months:  $this->months,
-            days:    $this->days,
-            hours:   $h,
-            minutes: $m,
-            seconds: $s,
-        );
+        return self::fromElapsedSeconds($this->fixedSeconds(), $this->years, $this->months, $this->days);
     }
 
 
@@ -554,7 +542,7 @@ final class Duration implements \Stringable, \JsonSerializable
      *   // -> PT1H30M  (7200s - 1800s = 5400s)
      *
      * Throws if $other is longer than $this (result would be negative).
-     * Use subtractClamped() if you need a zero floor instead.
+     * Use subtractClamped() if you need to clamp each component independently.
      * Use subtractComponents() if you need component-by-component subtraction
      * without borrowing (e.g. for calendar durations with years/months).
      *
@@ -590,7 +578,7 @@ final class Duration implements \Stringable, \JsonSerializable
      *   // NOT P21D or anything involving elapsed-time semantics
      *
      *   Duration::ofMonths(1)->subtractClamped(Duration::ofMonths(2))
-     *   // -> P0M  (clamped, no exception)
+     *   // -> PT0S  (all components are zero)
      *
      * Use subtract() for elapsed-time subtraction (fixed durations only).
      * Use subtractComponents() when you need component-wise subtraction
@@ -847,7 +835,7 @@ final class Duration implements \Stringable, \JsonSerializable
      *
      * An empty iterable returns Duration::zero().
      *
-     * @param iterable<self> $durations
+     * @param iterable<mixed> $durations Duration instances validated in iteration order.
      * @throws \InvalidArgumentException If any element is not a Duration.
      * @throws \OverflowException If any component sum overflows.
      */
@@ -887,28 +875,7 @@ final class Duration implements \Stringable, \JsonSerializable
      */
     public function toISO8601(): string
     {
-        // Normalise fixed components so that overflow values (e.g. PT90S, PT25H)
-        // are always emitted in canonical form. Calendar components pass through.
-        $n = $this->normalized();
-
-        if ($n->isZero()) {
-            return 'PT0S';
-        }
-
-        $s = 'P';
-        if ($n->years)   $s .= $n->years   . 'Y';
-        if ($n->months)  $s .= $n->months  . 'M';
-        if ($n->days)    $s .= $n->days    . 'D';
-
-        $hasTime = $n->hours || $n->minutes || $n->seconds;
-        if ($hasTime) {
-            $s .= 'T';
-            if ($n->hours)   $s .= $n->hours   . 'H';
-            if ($n->minutes) $s .= $n->minutes . 'M';
-            if ($n->seconds) $s .= $n->seconds . 'S';
-        }
-
-        return $s;
+        return $this->normalized()->formatNormalizedIso8601();
     }
 
     /**
@@ -1033,7 +1000,7 @@ final class Duration implements \Stringable, \JsonSerializable
             }
 
             return $replacements[$match[0]];
-        }, $pattern);
+        }, $pattern) ?? throw new \RuntimeException('Cannot format the duration.');
     }
 
     public function __toString(): string
@@ -1051,11 +1018,58 @@ final class Duration implements \Stringable, \JsonSerializable
         // will always match $json['components'].
         $n = $this->normalized();
         return [
-            'iso8601'    => $n->toISO8601(),
+            'iso8601'    => $n->formatNormalizedIso8601(),
             'components' => $n->toArray(),
         ];
     }
 
+
+    private function formatNormalizedIso8601(): string
+    {
+        if ($this->isZero()) {
+            return 'PT0S';
+        }
+
+        $result = 'P';
+        if ($this->years !== 0) {
+            $result .= $this->years . 'Y';
+        }
+        if ($this->months !== 0) {
+            $result .= $this->months . 'M';
+        }
+        if ($this->days !== 0) {
+            $result .= $this->days . 'D';
+        }
+
+        if ($this->hours !== 0 || $this->minutes !== 0 || $this->seconds !== 0) {
+            $result .= 'T';
+            if ($this->hours !== 0) {
+                $result .= $this->hours . 'H';
+            }
+            if ($this->minutes !== 0) {
+                $result .= $this->minutes . 'M';
+            }
+            if ($this->seconds !== 0) {
+                $result .= $this->seconds . 'S';
+            }
+        }
+
+        return $result;
+    }
+
+    private static function fromElapsedSeconds(int $total, int $years = 0, int $months = 0, int $days = 0): self
+    {
+        $hours = intdiv($total, self::SECONDS_IN_HOUR);
+        $remainder = $total % self::SECONDS_IN_HOUR;
+        return new self(
+            years: $years,
+            months: $months,
+            days: $days,
+            hours: $hours,
+            minutes: intdiv($remainder, self::SECONDS_IN_MINUTE),
+            seconds: $remainder % self::SECONDS_IN_MINUTE,
+        );
+    }
 
     /**
      * Parses an ISO 8601 duration string into a named-component array.
@@ -1107,6 +1121,28 @@ final class Duration implements \Stringable, \JsonSerializable
         return $this->hours * self::SECONDS_IN_HOUR
              + $this->minutes * self::SECONDS_IN_MINUTE
              + $this->seconds;
+    }
+
+    private static function timestamp(\DateTimeInterface $date): int
+    {
+        try {
+            return $date->getTimestamp();
+        } catch (\DateRangeError $failure) {
+            throw new \OverflowException('Date timestamp exceeds the integer range.', previous: $failure);
+        }
+    }
+
+    /** @param int $later Timestamp greater than or equal to $earlier. */
+    private static function elapsedSeconds(
+        int $earlier,
+        int $later,
+        string $overflow = 'Elapsed seconds exceed the integer range.',
+    ): int {
+        if ($earlier < 0 && $later > PHP_INT_MAX + $earlier) {
+            throw new \OverflowException($overflow);
+        }
+
+        return $later - $earlier;
     }
 
     private static function safeAdd(int $a, int $b, string $component): int
