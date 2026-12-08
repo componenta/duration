@@ -62,6 +62,8 @@ Version 2 treats `P1D` as a calendar day. When an existing configuration field
 stores an elapsed 24-hour timeout, use `PT24H`. Keep `P1D` in fields that describe
 a civil date. `fromSeconds(86400)` now serializes as `PT24H` in ISO and JSON.
 
+Convert mixed week and day inputs such as `P1W2D` to `P9D` for a calendar interval or `PT216H` for a fixed timeout. Use `toSecondsFrom()` and `compareToFrom()` for calendar values with a reference date.
+
 ## Arithmetic
 
 `Duration` supports immutable arithmetic:
