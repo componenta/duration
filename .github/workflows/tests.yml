@@ -46,4 +46,4 @@ jobs:
           '
       - run: composer check-platform-reqs
       - run: composer audit --locked
-      - run: php vendor/bin/pest --fail-on-empty-test-suite tests
+      - run: php vendor/bin/pest --configuration phpunit.xml.dist --fail-on-empty-test-suite tests
