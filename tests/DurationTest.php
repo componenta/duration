@@ -6,6 +6,55 @@ namespace Componenta\Stdlib\Tests;
 
 use Componenta\Stdlib\Duration;
 
+it('expands whole weeks into calendar days and checks their range before multiplication', function (): void {
+    $weeks = Duration::fromISO8601('P002W');
+    $limit = intdiv(PHP_INT_MAX, 7);
+
+    expect($weeks->equals(Duration::ofWeeks(2)))->toBeTrue()
+        ->and((string) $weeks)->toBe('P14D')
+        ->and($weeks->isFixed())->toBeFalse()
+        ->and(Duration::fromISO8601("P{$limit}W")->days)->toBe($limit * 7)
+        ->and(Duration::validate('P' . ($limit + 1) . 'W'))->toBeFalse()
+        ->and(fn () => Duration::ofWeeks($limit + 1))->toThrow(\OverflowException::class)
+        ->and(fn () => Duration::ofWeeks(-1))->toThrow(\InvalidArgumentException::class);
+});
+
+it('converts elapsed seconds to complete units without rounding up', function (): void {
+    $elapsed = Duration::fromSeconds(2 * 604800 - 1);
+    $calendar = Duration::ofWeeks(2);
+
+    expect($elapsed->toWeeks())->toBe(1)
+        ->and($elapsed->toDays())->toBe(13)
+        ->and($elapsed->toHours())->toBe(335)
+        ->and($elapsed->toMinutes())->toBe(20159)
+        ->and($elapsed->format('%T %%T'))->toBe('1209599 %T')
+        ->and($elapsed->isShorterThan(Duration::ofHours(336)))->toBeTrue()
+        ->and($elapsed->isLongerThan(Duration::ofHours(335)))->toBeTrue();
+    foreach (['toWeeks', 'toDays', 'toHours', 'toMinutes'] as $conversion) {
+        expect(fn () => $calendar->$conversion())->toThrow(\RuntimeException::class);
+    }
+});
+
+it('preserves calendar units when normalizing clock overflow for JSON and ISO', function (): void {
+    $duration = Duration::fromISO8601('P1Y13M32DT23H60M61S');
+    $json = json_decode(json_encode($duration, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+
+    expect($json['iso8601'])->toBe('P1Y13M32DT24H1M1S')
+        ->and($json['components'])->toBe(Duration::fromISO8601($json['iso8601'])->toArray())
+        ->and($duration->subtractComponents(Duration::ofYears(1))->toISO8601())->toBe('P13M32DT24H1M1S')
+        ->and($duration->minutes)->toBe(60);
+});
+
+it('rejects negative values and overflow in the combined clock components', function (): void {
+    $hours = intdiv(PHP_INT_MAX, 3600);
+    $seconds = PHP_INT_MAX % 3600 + 1;
+
+    expect(fn () => Duration::fromSeconds(-1))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => Duration::ofMonths(-1))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => Duration::of(hours: $hours, seconds: $seconds))->toThrow(\OverflowException::class)
+        ->and(Duration::validate("PT{$hours}H{$seconds}S"))->toBeFalse();
+});
+
 it('parses and normalizes fixed ISO 8601 durations', function (): void {
     $duration = Duration::fromISO8601('PT90S');
 
